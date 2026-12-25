@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Studio voix, leçon fâ</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Naskh+Arabic&display=swap">
+<style>
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0 auto;max-width:640px;padding:16px;background:#0D0D0F;color:#fff;font:16px/1.5 system-ui,sans-serif}
+#stage{background:#1A1A1F;border:3px solid #1A1A1F;border-radius:24px;padding:16px;min-height:330px;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center}
+#stage.rec{border-color:#FF5C5C}
+#slide{color:#FFC857;font-weight:600}
+#ar{font:clamp(64px,22vw,120px)/1.75 "Noto Naskh Arabic",serif}
+#ar.long{font-size:clamp(36px,11vw,64px)}
+#tr{font-size:28px;font-weight:800;line-height:1.3}
+#fr,li span{color:#CFCFD6}
+#meter{height:12px;border-radius:6px;background:#1A1A1F;overflow:hidden;margin:14px 0 6px}
+#meter i{display:block;height:100%;width:0;background:#FF5C5C}
+#msg{min-height:48px;margin:0 0 10px}
+button{font:700 17px system-ui,sans-serif;min-height:48px;border-radius:14px;border:2px solid #3A3A43;background:none;color:#fff;padding:8px 14px}
+button:disabled{opacity:.4}
+#main,#save{width:100%;min-height:68px;font-size:22px;color:#0D0D0F;background:#FF5C5C;margin-bottom:10px}
+#save{background:#FFC857}
+#ctl{display:flex;gap:10px}
+#ctl button{flex:1}
+ul{list-style:none;padding:0}
+li{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #3A3A43}
+li div{flex:1}
+li b{display:block}
+li button{font-size:15px}
+</style>
+</head>
+<body>
+<p id="count"></p>
+<div id="stage"><div id="slide"></div><div id="ar" lang="ar" dir="rtl"></div><div id="tr"></div><div id="fr"></div></div>
+<div id="meter"><i></i></div>
+<p id="msg" role="status">Appuie sur Commencer, lis le mot affiché, puis appuie sur Suivant.</p>
+<button id="main"></button>
+<div id="ctl" hidden><button id="redo">Refaire ce son</button><button id="pause">Pause</button></div>
+<button id="save" hidden>Télécharger l'audio</button>
+<ul id="list"></ul>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/lamejs/1.2.1/lame.min.js"></script>
+<script>
+const S = `1|فُلُوس|fouloûs|l'argent
+2|فـ|ffff|le son seul, tenu 2 secondes
+2|فِيل|fîl|l'éléphant
+3|فَاء|fâ|le nom de la lettre
+4|فَرَاشَة|farâcha|le papillon
+4|سَفِينَة|safîna|le bateau
+4|أَنْف|anf|le nez
+5|فِيدْيُو|fîdyoû|vidéo
+5|بَارِيس|bârîs|Paris
+5|الفِيل|al-fîl|l'éléphant, avec l'article
+6|قَاف|qâf|le nom de la lettre
+6|فُنْدُق|foundouq|l'hôtel
+7|فَ|fa|court
+7|فَا|fâ|long
+7|فُ|fou|court
+7|فُو|foû|long
+7|فِ|fi|court
+7|فِي|fî|long
+7|فَانُوس|fânoûs|la lanterne
+7|فُول|foûl|les fèves
+7|خَفِيف|khafîf|léger
+8|يَقْفِزُ الفَأْرُ فَوْقَ السَّقْفِ|yaqfizou l-fa'rou fawqa s-saqfi|lentement, d'une traite
+9|يَقْفِزُ|yaqfizou|saute
+9|الفَأْر|al-fa'r|la souris
+9|فَوْقَ|fawqa|sur
+9|السَّقْف|as-saqf|le toit`.split("\n").map(l => l.split("|"));
+
+const $ = id => document.getElementById(id), N = S.length, clips = Array(N).fill(null);
+let ctx, stream, src, node, db, playing, live = false, single = false, cur = 0, buf = [], len = 0;
+
+// Les sons validés restent gardés dans le navigateur
+const rq = indexedDB.open("studio-fa-github", 1);
+rq.onupgradeneeded = () => rq.result.createObjectStore("c");
+rq.onsuccess = () => {
+  db = rq.result;
+  db.transaction("c").objectStore("c").openCursor().onsuccess = e => {
+    const c = e.target.result;
+    if (c) { clips[c.key] = clips[c.key] || c.value; c.continue(); }
+    else if (!live) { cur = next(); draw(); }
+  };
+};
+
+const next = () => Math.max(0, clips.findIndex(c => !c));
+const full = () => clips.every(Boolean);
+const say = t => $("msg").textContent = t;
+const fresh = () => { buf = []; len = 0; };
+
+function draw() {
+  const [s, ar, tr, fr] = S[cur], n = clips.filter(Boolean).length;
+  $("count").textContent = `Leçon 20, le fâ : ${n} sur ${N}`;
+  $("slide").textContent = `Slide ${s}, son ${cur + 1}`;
+  $("ar").textContent = ar;
+  $("ar").className = ar.length > 22 ? "long" : "";
+  $("tr").textContent = tr;
+  $("fr").textContent = fr;
+  $("stage").className = live ? "rec" : "";
+  $("ctl").hidden = !live;
+  $("main").hidden = !live && full();
+  $("main").textContent = !live ? (n ? "Reprendre" : "Commencer") : single || n === N - 1 ? "Terminer" : "Suivant";
+  $("save").hidden = live || !full();
+  $("list").innerHTML = S.map((x, i) => `<li><div><b>${i + 1}. ${x[2]}</b><span>${clips[i] ? (clips[i].pcm.length / clips[i].rate).toFixed(1) + " s" : "à enregistrer"}</span></div>
+    <button data-p="${i}" ${clips[i] && !live ? "" : "disabled"}>Écouter</button><button data-r="${i}" ${live ? "disabled" : ""}>${clips[i] ? "Refaire" : "Enregistrer"}</button></li>`).join("");
+}
+
+function stop() {
+  live = false;
+  if (node) { node.disconnect(); src.disconnect(); node = null; }
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null;
+  $("meter").firstElementChild.style.width = 0;
+}
+
+async function start(i, one) {
+  if (live) return;
+  if (playing) playing.stop();
+  try {
+    ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+    ctx.resume();
+    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: true } });
+    src = ctx.createMediaStreamSource(stream);
+    node = ctx.createScriptProcessor(4096, 1, 1);
+    node.onaudioprocess = e => {
+      if (!live) return;
+      const o = Int16Array.from(e.inputBuffer.getChannelData(0), v => Math.max(-1, Math.min(1, v)) * 32767);
+      buf.push(o); len += o.length;
+      $("meter").firstElementChild.style.width = Math.min(100, Math.sqrt(Math.max(...o) / 32767) * 110) + "%";
+    };
+    src.connect(node); node.connect(ctx.destination);
+    fresh(); cur = i; single = one; live = true;
+    say("Ça enregistre. Lis le mot, attends une seconde, puis appuie.");
+    draw(); scrollTo(0, 0);
+  } catch (e) {
+    stop(); draw();
+    say("Micro bloqué (" + (e.name || e) + "). Vérifie que l'adresse commence par https et que le micro est autorisé pour Chrome.");
+  }
+}
+
+$("main").onclick = () => {
+  if (!live) return start(next(), false);
+  if (len < ctx.sampleRate * .4) return say("Trop court. Lis le mot, puis appuie.");
+  const pcm = new Int16Array(len);
+  let o = 0;
+  for (const b of buf) { pcm.set(b, o); o += b.length; }
+  clips[cur] = { pcm, rate: ctx.sampleRate };
+  if (db) db.transaction("c", "readwrite").objectStore("c").put(clips[cur], cur);
+  fresh();
+  if (single || full()) { stop(); say(full() ? "Tout est enregistré. Réécoute, puis télécharge." : "C'est noté."); }
+  cur = next(); draw();
+};
+$("redo").onclick = () => { fresh(); say("On recommence ce son. Lis le mot."); };
+$("pause").onclick = () => { stop(); cur = next(); draw(); say("En pause. Les sons validés sont gardés."); };
+document.onvisibilitychange = () => { if (document.hidden && live) $("pause").click(); };
+
+$("list").onclick = e => {
+  const d = e.target.dataset;
+  if (d.r) return start(+d.r, true);
+  if (!d.p) return;
+  const c = clips[d.p], a = ctx = ctx || new (window.AudioContext || window.webkitAudioContext)();
+  a.resume();
+  if (playing) playing.stop();
+  const b = a.createBuffer(1, c.pcm.length, c.rate);
+  b.getChannelData(0).set(Float32Array.from(c.pcm, v => v / 32768));
+  playing = a.createBufferSource();
+  playing.buffer = b; playing.connect(a.destination); playing.start();
+};
+
+$("save").onclick = () => {
+  if (!window.lamejs) return say("Le convertisseur MP3 n'a pas chargé. Recharge la page : tes sons sont gardés.");
+  say("Je prépare le fichier…");
+  setTimeout(() => {
+    const rate = clips[0].rate === 48000 ? 48000 : 44100, enc = new lamejs.Mp3Encoder(1, rate, 160), out = [];
+    const add = b => b.length && out.push(new Uint8Array(b));
+    for (const c of clips) {
+      const k = c.rate / rate, n = Math.floor(c.pcm.length / k), x = new Int16Array(n + rate * 2); // 2 s de silence
+      for (let i = 0; i < n; i++) x[i] = c.pcm[Math.floor(i * k)];
+      for (let i = 0; i < x.length; i += 1152) add(enc.encodeBuffer(x.subarray(i, i + 1152)));
+    }
+    add(enc.flush());
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob(out, { type: "audio/mpeg" }));
+    a.download = "voix-lecon-20-fa.mp3";
+    document.body.append(a); a.click(); a.remove();
+    say("Fichier téléchargé : voix-lecon-20-fa.mp3");
+  }, 60);
+};
+draw();
+</script>
+</body>
+</html>
